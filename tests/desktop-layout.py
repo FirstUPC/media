@@ -28,7 +28,9 @@ export const setDoc=async()=>{},addDoc=async()=>{},deleteDoc=async()=>{},serverT
 def run(engine):
     with sync_playwright() as p:
         browser = getattr(p, engine).launch()
-        context = browser.new_context(viewport={"width": 800, "height": 800}, reduced_motion="reduce")
+        # Route mocks cover page requests only. Exercise the real service worker
+        # separately against loopback so it can never reach a live server.
+        context = browser.new_context(viewport={"width": 800, "height": 800}, reduced_motion="reduce", service_workers="block")
         page = context.new_page()
         errors, mutations, unexpected = [], [], []
         failures = {"save": False, "receipt": False}
@@ -58,6 +60,9 @@ def run(engine):
                     mutations.append((method, (request.request.post_data_buffer or b'').decode('utf-8', errors='replace')))
                 if method == "PATCH" and failures["save"]:
                     request.fulfill(status=503, json={"error":"Connection interrupted; title not saved."}, headers={"Access-Control-Allow-Origin": ORIGIN}); return
+                if method=="POST" and parsed.path.endswith("/retry-title"):
+                    assert request.request.post_data_json == {"revision":row["revision"],"imageKey":row["imageKey"]}
+                    row.update(titleStatus="queued",canRetryTitle=False,titleRetrying=True,revision=row["revision"]+1)
                 if "/requests/" in parsed.path and failures["receipt"]:
                     request.fulfill(status=404, json={"error":"No receipt yet"}, headers={"Access-Control-Allow-Origin": ORIGIN}); return
                 if method == "PATCH":
@@ -133,6 +138,8 @@ def run(engine):
             return c.toDataURL().split(',')[1];}""")
         page.locator("#fileInput").set_input_files({"name": "fixture.png", "mimeType": "image/png", "buffer": base64.b64decode(png)})
         expect(page.locator("#composeAutoTitle")).to_have_attribute("data-ai-state", "queued")
+        expect(page.locator("#uploadSummary")).to_have_text("Slide saved")
+        expect(page.locator("#composeAutoTitle .title-progress-label")).to_have_text("Saved · scan queued")
         expect(page.locator("#submitBtn")).to_be_enabled()
         assert len(mutations) == 1 and mutations[0][0] == "POST", mutations
         squares("processing")
@@ -193,6 +200,12 @@ def run(engine):
         page.locator(".title-info summary").click()
         expect(page.locator(".title-info .status")).to_contain_text("could not be read")
         page.keyboard.press("Escape")
+        # An older server shows no action. Only enable it when supported.
+        expect(page.get_by_role("button",name="Retry scan")).to_have_count(0)
+        row.update(canRetryTitle=True)
+        page.get_by_role("button",name="Retry scan").click(timeout=12000)
+        expect(page.locator("#composeAutoTitle .title-progress-label")).to_have_text("Saved · retry queued")
+        assert sum(method=="POST" for method,_ in mutations)==2
 
         # Completed blank extraction is distinct from failure and remains editable.
         row.update(titleStatus="complete", title="", phase="Complete")
@@ -257,10 +270,16 @@ def run(engine):
             page.set_viewport_size({"width":size,"height":size})
             fits(f"pending receipt/{size}")
             expect(page.locator("#retryUploadBtn")).to_be_in_viewport()
+        failures["receipt"] = False
+        posts_before = sum(method=="POST" for method,_ in mutations)
+        expect(page.locator("#retryUploadBtn")).to_be_hidden(timeout=12000)
+        expect(page.locator("#uploadSummary")).to_have_text("Slide saved")
+        expect(page.locator("#composeAutoTitle input")).to_have_value("A Place of Hope")
+        assert posts_before == sum(method=="POST" for method,_ in mutations)
         # Real touch/mobile contexts cover the Safari date-control overflow shown
         # in the user screenshot, with both an empty and a selected date.
         for width in (375, 393, 430):
-            mobile = browser.new_context(viewport={"width":width,"height":852},
+            mobile = browser.new_context(viewport={"width":width,"height":852},service_workers="block",
                 is_mobile=True,has_touch=True,device_scale_factor=2,reduced_motion="reduce")
             mobile.route("**/*",route)
             phone=mobile.new_page()

@@ -1,10 +1,21 @@
 # FirstUPCJax MediaShare
 
-MediaShare 1.6.1 sends a selected slide to FUPCJ Server immediately. Wait for
-“received and saved” before closing the page; the server then finishes title-eyes
-extraction and publishes the drop independently. Save drop saves optional Text
-without waiting for OCR. Auto Title stays locked until extraction completes;
-the pencil enables a correction and its Save button persists the edit.
+MediaShare 1.7 sends the selected slide to FUPCJ Server immediately. Once you see
+**Slide saved**, you can close the page or choose **New drop**. Qwen runs on the
+PC and the title will appear in History. Use **Save drop** for optional text
+and later date changes. Use the pencil to correct a completed title.
+
+History distinguishes a queued scan, a scan in progress, a failed scan and a
+completed scan with no title. The updated PC retries failures automatically
+after 1, 3 and 10 minute delays. If a scan still fails, open it in History and
+choose **Retry scan**. This reads the saved image without changing the drop's
+original time, image, notes or service assignment. **Replace slide** changes the
+image and cancels its old scan. Deleting a drop also cancels its scan.
+
+Install the [FUPCJ Server update](https://github.com/JRDN-R/vision/blob/main/vision-pc/README.md#mediashare-title-scans)
+to enable automatic retries and the Retry scan button. Existing failed drops
+in the server's editing window can be retried individually. No old drops are
+automatically republished.
 
 Requires the companion Vision `media_share.py` integration and Livestream Manager.
 Deploy their coordinated availability-date and selection changes before this UI.
@@ -102,6 +113,14 @@ compatibility; its meaning is now the exact service date.
 
 ## Interrupted upload receipts
 
+While **Uploading** is visible, keep the tab open. An active service worker
+can continue an in-flight transfer if the tab closes. This is best effort.
+Exiting the browser, an interrupted connection or a device suspending the
+worker can still prevent delivery before the server confirms receipt. Browsers
+without an active worker upload directly. The worker handles only slide POSTs
+and never stores files or sign-in tokens. Reopening the page automatically
+checks an unconfirmed receipt for several minutes without resending the image.
+
 If an upload response is lost, **Retry pending upload** checks for the server's
 receipt before sending again. Any retry uses the original request ID, file,
 availability date, and replacement revision. New drop, Save drop, and switching
@@ -134,7 +153,11 @@ cannot be reliably locked by a website: enable Portrait Orientation Lock in
 Control Center for a guaranteed portrait screen. Unsupported/rejected lock
 requests do not interrupt uploads or editing.
 
-Run `node --test tests/*.test.cjs` for all client checks.
+Run `node --test tests/*.test.cjs` for client unit tests. With Playwright and
+its browsers installed, run `python tests/desktop-layout.py chromium` and
+`python tests/upload-lifetime.py chromium`, then repeat both with `webkit`.
+The latter closes the only tab during a 12 MiB transfer between two loopback
+origins, then verifies receipt recovery and a single upload.
 
 ## Slide preview and intake
 

@@ -11,6 +11,22 @@ function fixture(){
  const api={get:async()=>current,update:async(row,value)=>{updates.push({row,value});current={...row,...value,revision:row.revision+1};return current;}};
  return {box,field:context.createTitleField(box,api),input,button,status,timers,updates,set:v=>{current=v;},flush:async()=>{for(let i=0;i<8;i++)await Promise.resolve();}};
 }
+test('history distinguishes processing, failed, blank, stale, and legacy slides',async()=>{
+ const source=fs.readFileSync('auto-title.js','utf8').replace(/^import .*\n/,'');
+ const {historyTitle}=await import('data:text/javascript;base64,'+Buffer.from(source).toString('base64'));
+ const base={images:[{key:'slide'}],managedBy:'fupcj-title-eyes',titleImageKey:'slide'};
+ const entry=(titleStatus,fields)=>historyTitle({...base,titleStatus,...fields});
+ assert.equal(entry('queued').title,'Scan queued');
+ assert.equal(entry('processing').title,'Scanning title…');
+ assert.equal(entry('error').title,'Scan failed');
+ assert.deepEqual(entry('error',{text:'Notes'}),{title:'Notes',detail:'Scan failed'});
+ assert.equal(entry('complete',{titleUncertain:true}).title,'Title unclear');
+ assert.equal(entry('complete').title,'No title found');
+ assert.equal(entry('complete',{autoTitle:'Hope'}).title,'Hope');
+ assert.equal(entry('complete',{autoTitle:'Old title',titleImageKey:'old'}).title,'Waiting for title');
+ assert.equal(historyTitle({images:[{key:'legacy'}]}).title,'Images only');
+ assert.equal(historyTitle({images:[],text:'A note\nSecond line'}).title,'A note');
+});
 test('pencil stays locked until completion; editing explicitly saves a revision',async()=>{
  const f=fixture();f.field.show({id:'one',revision:1,titleStatus:'queued'});await f.flush();
  assert.equal(f.button.disabled,true);assert.equal(f.input.readOnly,true);assert.equal(f.box['aria-busy'],'true');

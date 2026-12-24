@@ -13,7 +13,7 @@ const file = { name: 'slide.jpg', type: 'image/jpeg', size: 100 };
 function fixture(overrides = {}) {
   const uploads = [], messages = [], rejected = [];
   const state = {
-    retryUploadBtn: {},
+    retryUploadBtn: {}, checkingReceipt:false, textInput:{value:''},
     availabilityField: { value: '', sync() {}, disabled: false },
     uploading: false, composeView: { hidden: false }, staged: [], composeDrop: null,
     user: {}, submitBtn: {}, composeTitle: { close() {}, show() {}, beginUpload() {} },
@@ -39,6 +39,18 @@ test('uploads accept files through 50 MB and reject larger slides', async () => 
   await exceeded.state.addFiles([{ ...file, size: 50 * 1024 * 1024 + 1 }]);
   assert.equal(exceeded.uploads.length, 0);
   assert.deepEqual(exceeded.messages, ['Choose a slide no larger than 50 MB.']);
+});
+
+test('a server receipt is independent of preview rendering and unsaved notes', async () => {
+  const f=fixture({readAsDataUrl:()=>new Promise(()=>{}),textInput:{value:'Unsaved'}});
+  await f.state.addFiles([file]);
+  assert.equal(f.uploads.length,1);
+  assert.equal(f.state.composeDrop.id,'saved');
+  assert.match(f.messages.at(-1),/Save drop/);
+  assert.equal(f.state.uploading,false);
+  const busy=fixture({checkingReceipt:true});
+  await busy.state.addFiles([file]);
+  assert.equal(busy.uploads.length,0);
 });
 
 test('occupied and restored slots reject another image before uploading', async () => {

@@ -1,6 +1,17 @@
-import {createTitleEffects} from './title-effects.mjs?v=1.3.2';
+import {createTitleEffects} from './title-effects.mjs?v=1.4.0';
 // FUPCJ Server owns uploaded slides, extraction, edits, and durable publication.
 export const BACKEND='https://desktop-vjt2br2.tail385c9d.ts.net';
+export function historyTitle(drop){
+  const key=drop.images?.[0]?.key;
+  const managed=key && drop.managedBy==='fupcj-title-eyes';
+  const stale=managed && drop.titleImageKey && drop.titleImageKey!==key;
+  const states={queued:'Scan queued',processing:'Scanning title…',error:'Scan failed',
+    complete:drop.autoTitle?'':drop.titleUncertain?'Title unclear':'No title found'};
+  const firstLine=((!stale && drop.autoTitle) || drop.text || '').split('\n')[0].trim();
+  const label=stale?'Waiting for title':managed&&Object.hasOwn(states,drop.titleStatus)?states[drop.titleStatus]:'';
+  const title=firstLine || label || (drop.images?.length?'Images only':'Empty drop');
+  return {title:title.length>64?title.slice(0,64)+'…':title,detail:firstLine?label:''};
+}
 export function workerLabel(worker){
   if(!worker)return 'Model status unavailable';
   if(worker.ready)return worker.temporaryWarmup?'Model ready · temporary warm standby':worker.scheduled?'Model ready · warm standby':'Model ready';
@@ -67,6 +78,7 @@ export function createMediaClient(getToken, fetcher=fetch) {
   return {
     get:id=>request(item(id)),
     recover:rid=>request('requests/'+encodeURIComponent(rid)),
+    retryTitle:row=>request(item(row.id)+'/retry-title',{method:'POST',body:{revision:row.revision,imageKey:row.imageKey}}),
     upload:(file,rid,prior,availableStartingDate=prior?.availableStartingDate||'',targetServicePeriod=availableStartingDate===prior?.availableStartingDate?(prior?.targetServicePeriod||''):'')=>{const form=new FormData();form.append('image',file);form.append('requestId',rid);form.append('availableStartingDate',normalizeAvailabilityDate(availableStartingDate));form.append('targetServicePeriod',normalizeTargetServicePeriod(targetServicePeriod,availableStartingDate));if(prior)form.append('revision',prior.revision);return request(prior?item(prior.id):'drops',{method:'POST',body:form});},
     update:(row,changes)=>request(item(row.id),{method:'PATCH',body:{...changes,revision:row.revision}}),
     remove:row=>request(item(row.id),{method:'DELETE',body:{revision:row.revision}})
@@ -139,11 +151,14 @@ export function createTitleField(container,api,onChange=()=>{},scanTarget=null) 
     if(workerStatus){workerStatus.hidden=!row;workerStatus.textContent=row?workerLabel(row.worker):'';}
     scanning(moving?'revealing':row?.titleStatus||'idle');
     if(!editing)input.value=row?.title||'';
-    const complete=row?.titleStatus==='complete';
-    button.disabled=!complete||saving||moving;input.readOnly=!editing||saving||moving;
-    button.textContent=editing?'Save':'✎';button.setAttribute('aria-label',editing?'Save title':'Edit title');
+    const complete=row?.titleStatus==='complete',retry=row?.titleStatus==='error'&&row.canRetryTitle;
+    button.disabled=(!complete&&!retry)||saving||moving;input.readOnly=!editing||saving||moving;
+    button.textContent=retry?(saving?'Retrying…':'Retry scan'):editing?'Save':'✎';
+    button.title=retry?'Retry scan':editing?'Save title':'Edit title';
+    button.setAttribute('aria-label',button.title);
+    input.placeholder=row?.titleStatus==='error'?'Scan failed':complete&&!row.title?'No title found':'Slide title appears here';
     status.textContent=moving?'Text recognized. Arranging it in the title field…':!row?'Upload a slide. The title will appear here.':
-      row.titleStatus==='error'?'The title could not be read. Replace the slide to try again.':
+      row.titleStatus==='error'?(retry?'The title could not be read. Retry scan uses the saved slide.':'The title could not be read. Replace the slide to try again.'):
       !complete?(row.phase||'Reading the title on FUPCJ Server…'):
       !row.published?(row.publishError||'Title ready. Syncing to MediaShare…'):
       row.uncertain?'Please review the title before using it.':!row.title?'No distinct title found. Use the pencil to enter one.':'Title ready. Use the pencil to make a correction.';
@@ -158,7 +173,24 @@ export function createTitleField(container,api,onChange=()=>{},scanTarget=null) 
     if(version===epoch)timer=setTimeout(()=>poll(id,version),2500);
   }
   button.onclick=async()=>{
-    if(!row||row.titleStatus!=='complete'||saving||effects.moving)return;
+    if(!row||saving||effects.moving)return;
+    if(row.titleStatus==='error'&&row.canRetryTitle){
+      clearTimeout(timer);
+      const version=++epoch;
+      saving=true;render();
+      try{
+        const next=await api.retryTitle(row);
+        if(version!==epoch)return;
+        row=next;saving=false;render();onChange(row);
+      }catch(e){
+        if(version!==epoch)return;
+        saving=false;render();scanning('paused');status.textContent=e.message;
+      }finally{
+        if(version===epoch)timer=setTimeout(()=>poll(row.id,version),2500);
+      }
+      return;
+    }
+    if(row.titleStatus!=='complete')return;
     if(!editing){editing=true;render();input.focus();return;}
     const version=epoch;saving=true;render();
     try{const next=await api.update(row,{title:input.value});if(version!==epoch)return;row=next;editing=false;onChange(row);}

@@ -167,7 +167,13 @@ export function createTitleEffects(container,input,target,onFinish){
     }
     clearInterval(interval);interval=setInterval(clock,250);
     state=next;watched=true;
-    if(panel){panel.hidden=false;label.textContent=next==='uploading'?'Uploading image…':next==='queued'?'Preparing analysis…':'Analyzing text…';progress.setAttribute('aria-label','Title processing');}
+    if(panel){
+      panel.hidden=false;
+      label.textContent=next==='uploading'?'Uploading · keep tab open':next==='processing'?'Saved · scanning title…':
+        row?.titleRetrying?'Saved · retry queued':'Saved · scan queued';
+      if(row?.titleRetrying)canSample=false;
+      progress.setAttribute('aria-label','Title processing');
+    }
     clock();locate();
   }
   function stage(text,value){

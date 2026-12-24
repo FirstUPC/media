@@ -359,6 +359,9 @@ textarea:focus{outline:none;border-color:var(--accent)}
   text-transform:uppercase;color:var(--faint);
 }
 .hitem .h-meta svg{width:11px;height:11px;flex-shrink:0}
+.hitem .h-scan{font-size:12px;margin-top:5px;color:var(--muted)}
+.hitem.scan-error .h-scan,.hitem.scan-error:not(:has(.h-scan)) .h-title{color:var(--danger)}
+#composeView .auto-title-row > button[aria-label="Retry scan"]{font-size:14px}
 
 /* ---------- Toast ---------- */
 .toast{
@@ -546,7 +549,8 @@ textarea:focus{outline:none;border-color:var(--accent)}
 
 <script type="module">
 import {enhancePopovers} from './popovers.mjs?v=1.6.0';
-import {createMediaClient, createTitleField, createAvailabilityField, createUploadReceipt} from './auto-title.js?v=1.6.2';
+import {BACKEND, createMediaClient, createTitleField, createAvailabilityField, createUploadReceipt, historyTitle} from './auto-title.js?v=1.7.0';
+import {createUploadTransport} from './upload-transport.mjs?v=1.7.0';
 import { initializeApp } from "https://www.gstatic.com/firebasejs/12.15.0/firebase-app.js";
 import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/12.15.0/firebase-auth.js";
 import { getFirestore, collection, doc, setDoc, addDoc, getDoc, deleteDoc, query, where, onSnapshot, serverTimestamp } from "https://www.gstatic.com/firebasejs/12.15.0/firebase-firestore.js";
@@ -603,8 +607,9 @@ let liveUrls = [];      // object URLs to revoke when leaving the viewer
 let unsubHistory = null;
 let toastTimer = null;
 
-const mediaApi=createMediaClient(async()=>{if(!user)throw new Error('Still connecting to MediaShare.');return user.getIdToken();});
+const mediaApi=createMediaClient(async()=>{if(!user)throw new Error('Still connecting to MediaShare.');return user.getIdToken();},createUploadTransport(BACKEND));
 let activeUpload=null,composeDrop=null,uploading=false,replacementId=null,viewerSlide=null,previewLoading=null;
+let checkingReceipt=false,receiptTimer,receiptAttempt=0;
 const composeTitle=createTitleField($('#composeAutoTitle'),mediaApi,row=>{composeDrop=row;availabilityField.sync(row);if(!staged.length)void restoreSlidePreview(row);},stagedGrid);
 const viewerTitleBox=document.createElement('div');viewerTitleBox.className='auto-title';
 viewerImages.after(viewerTitleBox);
@@ -637,25 +642,45 @@ replaceBtn.onclick=()=>{if(uploading||!viewerTitle.row)return;replacementId=view
 const pendingKey=()=> 'fupcj-media-pending:'+user.uid;
 function rememberUpload(value){try{if(value)localStorage.setItem(pendingKey(),JSON.stringify(value));else localStorage.removeItem(pendingKey());}catch{}}
 const uploadReceipt=createUploadReceipt(mediaApi,{save:rememberUpload});
+function warnBeforeLeaving(event){
+  event.preventDefault();event.returnValue=true;
+}
 function renderReceiptSummary(){
-  $('#uploadSummary').textContent=uploading?'Uploading…':uploadReceipt.pending?'Check upload':composeDrop?'Slide saved':'Status';
+  $('#uploadSummary').textContent=uploading?'Uploading…':uploadReceipt.pending?'Check upload':checkingReceipt?'Checking…':composeDrop?'Slide saved':'Status';
 }
 function renderUploadReceipt(){
-  const pending=!!uploadReceipt.pending;retryUploadBtn.hidden=!pending;retryUploadBtn.disabled=uploading;
+  const pending=!!uploadReceipt.pending,busy=uploading||checkingReceipt;
+  retryUploadBtn.hidden=!pending||uploading;retryUploadBtn.disabled=busy;
   renderReceiptSummary();
-  availabilityField.disabled=uploading||pending;submitBtn.disabled=uploading||pending;$('#newDropBtn').disabled=uploading||pending;
+  availabilityField.disabled=busy||pending;submitBtn.disabled=busy||pending;$('#newDropBtn').disabled=busy||pending;
+  if(uploading)window.addEventListener('beforeunload',warnBeforeLeaving);
+  else window.removeEventListener('beforeunload',warnBeforeLeaving);
+  clearTimeout(receiptTimer);
+  if(!pending)receiptAttempt=0;
+  // The previous tab's worker may still be sending the file. Only look up its
+  // receipt here. Never submit another POST without an explicit retry.
+  if(pending&&!busy&&receiptAttempt<14){
+    receiptTimer=setTimeout(resumeUpload,Math.min(30000,2000*2**receiptAttempt++));
+  }
 }
 async function resumeUpload(){
-  try{const saved=JSON.parse(localStorage.getItem(pendingKey())||'null');if(!saved)return;
+  if(checkingReceipt||uploading)return;
+  try{const saved=uploadReceipt.pending||JSON.parse(localStorage.getItem(pendingKey())||'null');if(!saved)return;
+    checkingReceipt=true;
+    if(saved.requestId&&!uploadReceipt.pending){
+      uploadReceipt.restore(saved);availabilityField.sync(saved,{force:true});
+    }
+    renderUploadReceipt();
     let row;
     if(saved.requestId){
-      uploadReceipt.restore(saved);availabilityField.sync(saved,{force:true});renderUploadReceipt();
       row=await uploadReceipt.recover();
-      if(!row){setStatus('Upload receipt is still unconfirmed. Retry pending upload, or select the original file. New drop is available after this upload is resolved.');return;}
+      if(!row){setStatus('Waiting for FUPCJ Server to confirm the upload. If the transfer was interrupted, select the original file to retry.');return;}
     }else row=await mediaApi.get(saved.id);
-    composeDrop=row;availabilityField.sync(row,{force:true});textInput.value=row.text||'';showNoteState();composeTitle.show(row);renderStaged();void restoreSlidePreview(row);setStatus('Your slide is saved on FUPCJ Server.');
+    composeDrop=row;availabilityField.sync(row,{force:true});
+    if(!textInput.value){textInput.value=row.text||'';showNoteState();}
+    composeTitle.show(row);renderStaged();void restoreSlidePreview(row);setStatus('Your slide is saved on FUPCJ Server. You can close this tab.');
   }catch(e){setStatus(e.message);}
-  finally{renderUploadReceipt();}
+  finally{checkingReceipt=false;renderUploadReceipt();}
 }
 // Restore the accepted image after reopening the page, once it is published.
 async function restoreSlidePreview(row){
@@ -663,7 +688,7 @@ async function restoreSlidePreview(row){
   const key=row.id+':'+row.imageKey;if(previewLoading===key)return;previewLoading=key;
   try{
     const drop=await getDoc(doc(db,COLL,row.id));const meta=drop.data()?.images?.[0];
-    if(!meta)return;
+    if(!meta||meta.key!==row.imageKey)return;
     const pieces=await Promise.all(Array.from({length:meta.chunks},(_,i)=>getDoc(doc(db,COLL,'chunk_'+meta.key+'_'+i))));
     if(pieces.some(piece=>!piece.exists()))return;
     if(composeDrop?.id!==row.id||composeDrop?.imageKey!==row.imageKey||staged.length||uploading)return;
@@ -744,6 +769,7 @@ const svgX = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-
 
 // ---------------- Auth ----------------
 setConn('wait', 'Connecting');
+window.addEventListener('online',()=>{if(uploadReceipt.pending){receiptAttempt=0;void resumeUpload();}});
 onAuthStateChanged(auth, u => {
   user = u;
   if (u){
@@ -760,6 +786,7 @@ signInAnonymously(auth).catch(err => {
 
 // ---------------- Adding images ----------------
 async function addFiles(fileList,{replaceId=null}={}){
+  if(checkingReceipt){toast('Checking the previous upload. Try again in a moment.');return;}
   if(uploading){toast('Wait for the current image to finish uploading.');return;}
   if(!user){toast('Still connecting, one moment');return;}
   const files=[...fileList].filter(isImageFile),f=files[0];if(!f)return;
@@ -771,20 +798,30 @@ async function addFiles(fileList,{replaceId=null}={}){
   if(files.length>1)toast('Use one slide per drop. The first image was selected.');
   let availableStartingDate,targetServicePeriod;try{availableStartingDate=availabilityField.value;targetServicePeriod=availabilityField.targetServicePeriod;}catch(e){toast(e.message,'err');return;}
   uploading=true;renderUploadReceipt();composeTitle.close();
-  setStatus('Uploading to FUPCJ Server. Keep this page open until it is received.');
+  setStatus('Uploading to FUPCJ Server. Keep this tab open until you see Slide saved.');
   const prior=composeDrop,priorStaged=staged;
   activeUpload=(async()=>{
-    const dataUrl=await readAsDataUrl(f);staged=[{name:f.name,type:f.type,dataUrl}];renderStaged();composeTitle.beginUpload();
-    const row=await uploadReceipt.begin(f,prior,availableStartingDate,targetServicePeriod);
+    // Start preparing the server request immediately, alongside the preview.
+    const transfer=uploadReceipt.begin(f,prior,availableStartingDate,targetServicePeriod);
+    let waiting=true,row;
+    void readAsDataUrl(f).then(dataUrl=>{
+      if(!waiting)return;
+      staged=[{name:f.name,type:f.type,dataUrl}];renderStaged();composeTitle.beginUpload();
+    },()=>{ /* Recover a saved preview after publication instead. */ });
+    try{row=await transfer;}finally{waiting=false;}
+    if(staged===priorStaged)staged=[];
     composeDrop=row;availabilityField.sync(row,{force:true});composeTitle.show(row);
-    setStatus('Slide received and saved. You can leave; title processing continues on FUPCJ Server.');
+    setStatus('Slide saved. FUPCJ Server will finish scanning even if you close this tab.');
+    toast(textInput.value.trim()!==String(row.text||'').trim()
+      ?'Slide saved. Use Save drop to save your text.'
+      :'Slide saved. You can close this tab.','ok');
   })();
   try{await activeUpload;}catch(e){staged=priorStaged;composeTitle.close();composeTitle.show(prior);composeDrop=prior;toast(e.message,'err');setStatus(uploadReceipt.pending?'Upload receipt is unconfirmed. Retry pending upload; its original slide and date are retained.':'Upload rejected. Correct the problem before trying again.');}
   finally{uploading=false;activeUpload=null;renderUploadReceipt();renderStaged();}
 }
 
 async function retryPendingUpload(candidate){
-  if(uploading||!uploadReceipt.pending)return;
+  if(uploading||checkingReceipt||!uploadReceipt.pending)return;
   uploading=true;renderUploadReceipt();setStatus('Checking the previous upload receipt…');
   activeUpload=(async()=>{
     const {row,recovered}=await uploadReceipt.retry(candidate);
@@ -866,7 +903,7 @@ document.addEventListener('paste', e => {
 
 // Drag feedback and the same occupied-slot guard used by every intake path.
 let dragDepth=0,rejectTimer;
-const intakeBlocked=()=>uploading||composeView.hidden||(!uploadReceipt.pending&&!!(staged.length||composeDrop));
+const intakeBlocked=()=>uploading||checkingReceipt||composeView.hidden||(!uploadReceipt.pending&&!!(staged.length||composeDrop));
 const intakeSurface=()=>composeView.hidden?viewerImages:dropzone;
 function clearDrag(){dropzone.classList.remove('drag','drag-rejected');viewerImages.classList.remove('drag-rejected');}
 function rejectIntake(){
@@ -888,6 +925,7 @@ window.addEventListener('drop',e=>{
 
 // ---------------- Saving ----------------
 async function saveDrop(){
+  if(checkingReceipt)return;
   if(uploadReceipt.pending){toast('Resolve the pending upload first.','err');return;}
   if(!user){toast('Still connecting, one moment');return;}
   submitBtn.disabled=true;availabilityField.disabled=true;
@@ -936,10 +974,7 @@ function renderHistory(){
   }
   drops.forEach(d => {
     const imgCount = d.images?.length || 0;
-    const firstLine = (d.autoTitle || d.text || '').split('\n')[0].trim();
-    const title = firstLine
-      ? (firstLine.length > 64 ? firstLine.slice(0, 64) + '\u2026' : firstLine)
-      : (imgCount ? 'Images only' : 'Empty drop');
+    const {title,detail}=historyTitle(d);
     const li = document.createElement('li');
     const btn = document.createElement('button');
     btn.className = 'hitem' + (currentDrop && currentDrop.id === d.id ? ' active' : '');
@@ -949,6 +984,11 @@ function renderHistory(){
       (imgCount ? '<span>\u00B7</span>' + svgImage + '<span>' + imgCount + '</span>' : '') +
       '</div>';
     btn.querySelector('.h-title').textContent = title;
+    if(detail){
+      const scan=document.createElement('div');scan.className='h-scan';
+      scan.textContent=detail;btn.append(scan);
+    }
+    if(d.managedBy==='fupcj-title-eyes'&&d.titleStatus==='error')btn.classList.add('scan-error');
     btn.onclick = () => { openDrop(d); closePanel(); };
     li.appendChild(btn);
     historyList.appendChild(li);
@@ -962,11 +1002,20 @@ function revokeUrls(){
 }
 
 async function openDrop(d){
-  if(uploading||uploadReceipt.pending){toast('Resolve the pending upload before opening another drop.','err');return;}
+  if(uploading||checkingReceipt||uploadReceipt.pending){toast('Resolve the pending upload before opening another drop.','err');return;}
   composeTitle.close();
   currentDrop=d;viewerSlide=null;replaceBtn.disabled=true;
   viewerTitle.close();viewerTitleBox.hidden=d.managedBy!=='fupcj-title-eyes';replaceBtn.hidden=viewerTitleBox.hidden;
-  if(!viewerTitleBox.hidden){mediaApi.get(d.id).then(row=>{if(currentDrop?.id===d.id){viewerTitle.show(row);replaceBtn.disabled=false;}}).catch(e=>viewerTitle.message(e.message));}
+  if(!viewerTitleBox.hidden){
+    mediaApi.get(d.id).then(row=>{
+      if(currentDrop!==d)return;
+      if(row.imageKey!==d.images?.[0]?.key){
+        viewerTitle.message('This slide was replaced. Reopen it from History.');
+        return;
+      }
+      viewerTitle.show(row);replaceBtn.disabled=false;
+    }).catch(e=>{if(currentDrop===d)viewerTitle.message(e.message);});
+  }
   renderHistory();
   revokeUrls();
 

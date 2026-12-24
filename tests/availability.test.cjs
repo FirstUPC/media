@@ -62,6 +62,7 @@ test('recovering an accepted upload restores its original restriction and text',
   const field={sync(value){this.value=value.availableStartingDate;}};
   const recovered=[];
   const context={
+    checkingReceipt:false,uploading:false,showNoteState(){},
     localStorage:{getItem:()=>JSON.stringify({requestId:'interrupted-request'})},pendingKey:()=>'',
     uploadReceipt:{restore(value){this.pending=value;},recover:async()=>{recovered.push('interrupted-request');return row;}},renderUploadReceipt(){},
     availabilityField:field,textInput:{value:''},composeTitle:{show(){}},renderStaged(){},restoreSlidePreview(){},setStatus(){}
